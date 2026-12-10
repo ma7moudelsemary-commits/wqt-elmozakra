@@ -88,6 +88,26 @@ jobs:
             npx --yes @capacitor/assets generate --android --iconBackgroundColor '#070b18' --iconBackgroundColorDark '#070b18'
           fi
 
+      - name: Fix adaptive icon background (no icon-background.png)
+        run: |
+          RES=android/app/src/main/res
+          if ls "$RES"/mipmap-*/ic_launcher_background.* >/dev/null 2>&1; then
+            echo "mipmap background exists, nothing to fix"
+            exit 0
+          fi
+          for f in "$RES"/mipmap-anydpi-v26/ic_launcher.xml "$RES"/mipmap-anydpi-v26/ic_launcher_round.xml; do
+            if [ -f "$f" ] && grep -q '@mipmap/ic_launcher_background' "$f"; then
+              perl -0pi -e 's#<background>.*?</background>#<background android:drawable="\@color/ic_launcher_background"/>#s' "$f"
+              echo "fixed $f"
+            fi
+          done
+          cat > "$RES/values/ic_launcher_background.xml" <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#070b18</color>
+          </resources>
+          XML
+
       - name: Build Debug APK
         run: |
           cd android
