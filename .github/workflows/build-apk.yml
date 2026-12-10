@@ -15,6 +15,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Locate project root (flatten nested folder if needed)
+        run: |
+          if [ ! -f package.json ]; then
+            PKG=$(find . -maxdepth 3 -name package.json -not -path '*/node_modules/*' -not -path './.git/*' | awk -F/ '{print NF, $0}' | sort -n | head -n 1 | cut -d' ' -f2-)
+            if [ -z "$PKG" ]; then
+              echo "ERROR: package.json was not found anywhere in the repository."
+              ls -la
+              exit 1
+            fi
+            DIR=$(dirname "$PKG")
+            echo "Project found in: $DIR -> copying its contents to the repo root"
+            tar -C "$DIR" --exclude=.git --exclude=.github -cf - . | tar -xf -
+          fi
+          echo "Repo root now contains:"
+          ls -la
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
