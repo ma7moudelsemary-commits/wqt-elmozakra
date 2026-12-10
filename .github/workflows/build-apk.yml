@@ -10,6 +10,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
     steps:
       - name: Checkout repository
@@ -43,7 +46,12 @@ jobs:
           java-version: '21'
 
       - name: Install dependencies
-        run: npm install
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
 
       - name: Install system tools
         run: sudo apt-get update && sudo apt-get install -y zip
@@ -66,6 +74,24 @@ jobs:
           done
           cp -r web/* www/
           test -f www/build.json
+
+      - name: Preflight checks (JS syntax, JSON, build number)
+        run: |
+          fail=0
+          for f in web/js/*.js web/sw.js scripts/*.js; do
+            node --check "$f" || { echo "::error file=$f::JS syntax error"; fail=1; }
+          done
+          for f in package.json capacitor.config.json web/build.json web/manifest.json; do
+            node -e "JSON.parse(require('fs').readFileSync('$f','utf8'))" || { echo "::error file=$f::invalid JSON"; fail=1; }
+          done
+          grep -qE 'const C="wm-v[0-9]+"' web/sw.js || { echo "::error file=web/sw.js::cache name (const C=\"wm-vNN\") not found"; fail=1; }
+          BUILD=$(node -p "require('./web/build.json').build")
+          LIVE=$(curl -fsS --max-time 15 https://waqt-elmozakra.pages.dev/version.json 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(s).version)}catch(e){console.log('')}})" || true)
+          echo "build.json=$BUILD | live version.json=$LIVE"
+          if [ -n "$LIVE" ] && [ "$BUILD" = "$LIVE" ]; then
+            echo "::warning::build.json ($BUILD) equals the live version, so OTA will not deliver an update. If you changed site files, bump build.json and the sw.js cache number."
+          fi
+          exit $fail
 
       - name: Add Android platform if missing
         run: |
@@ -137,3 +163,24 @@ jobs:
         with:
           name: waqt-update
           path: ota-dist/
+
+      - name: Assemble site for Cloudflare Pages
+        run: |
+          rm -rf deploy-site
+          mkdir deploy-site
+          cp -a www/. deploy-site/
+          cp ota-dist/update.zip ota-dist/version.json deploy-site/
+          test -f deploy-site/index.html
+          ls -la deploy-site
+
+      - name: Deploy to Cloudflare Pages
+        if: env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy deploy-site --project-name=waqt-elmozakra --branch=main --commit-dirty=true
+
+      - name: Cloudflare deploy skipped (secrets not set)
+        if: env.CLOUDFLARE_API_TOKEN == '' || env.CLOUDFLARE_ACCOUNT_ID == ''
+        run: echo "CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID are not set, so the site was not deployed. Upload the 'waqt-update' artifact manually."
