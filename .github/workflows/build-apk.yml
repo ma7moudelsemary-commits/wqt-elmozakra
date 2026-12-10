@@ -85,6 +85,8 @@ jobs:
             node -e "JSON.parse(require('fs').readFileSync('$f','utf8'))" || { echo "::error file=$f::invalid JSON"; fail=1; }
           done
           grep -qE 'const C="wm-v[0-9]+"' web/sw.js || { echo "::error file=web/sw.js::cache name (const C=\"wm-vNN\") not found"; fail=1; }
+          # NEW: make sure the new ota.js is the one being shipped (not an old copy)
+          grep -q 'wmOtaLast' web/js/ota.js || { echo "::error file=web/js/ota.js::OLD ota.js is being shipped. Replace it, and check there is no old copy at the repo root that overrides web/js/ota.js"; fail=1; }
           BUILD=$(node -p "require('./web/build.json').build")
           LIVE=$(curl -fsS --max-time 15 https://waqt-elmozakra.pages.dev/version.json 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(s).version)}catch(e){console.log('')}})" || true)
           echo "build.json=$BUILD | live version.json=$LIVE"
@@ -98,6 +100,22 @@ jobs:
           if [ ! -d "android" ]; then
             npx cap add android
           fi
+
+      # NEW: remove Capgo publicKey (manual OTA without encryption fails when it is set)
+      - name: Remove Capgo publicKey from capacitor.config.json
+        run: |
+          node -e "
+            const fs=require('fs');
+            const p='capacitor.config.json';
+            const c=JSON.parse(fs.readFileSync(p,'utf8'));
+            c.plugins=c.plugins||{};
+            const u=c.plugins.CapacitorUpdater=c.plugins.CapacitorUpdater||{};
+            console.log('CapacitorUpdater before:',JSON.stringify(u));
+            if('publicKey' in u){ delete u.publicKey; console.log('>>> publicKey REMOVED'); } else { console.log('>>> no publicKey found'); }
+            u.autoUpdate=false;
+            fs.writeFileSync(p,JSON.stringify(c,null,2));
+            console.log('CapacitorUpdater after:',JSON.stringify(u));
+          "
 
       - name: Sync Capacitor Android
         run: npx cap sync android
@@ -133,6 +151,19 @@ jobs:
               <color name="ic_launcher_background">#070b18</color>
           </resources>
           XML
+
+      # NEW (optional): fixed debug key so every APK installs over the previous one
+      - name: Use fixed debug keystore (if secret is set)
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            mkdir -p ~/.android
+            echo "$DEBUG_KEYSTORE_BASE64" | base64 -d > ~/.android/debug.keystore
+            echo "fixed debug keystore installed"
+          else
+            echo "DEBUG_KEYSTORE_BASE64 not set: random debug key, so uninstall the old app before installing a new APK"
+          fi
 
       - name: Build Debug APK
         run: |
