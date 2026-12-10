@@ -1,0 +1,103 @@
+name: Build APK & OTA Update
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Install system tools
+        run: sudo apt-get update && sudo apt-get install -y zip
+
+      - name: Prepare web and www directories
+        run: |
+          mkdir -p www web/js scripts assets
+          for f in index.html manifest.json sw.js _headers style.css privacy.html delete-account.html icon-*.png; do
+            [ -f "$f" ] && mv "$f" web/
+          done
+          for f in *.js; do
+            case "$f" in
+              android-permissions.js) [ -f "$f" ] && mv "$f" scripts/ ;;
+              prepare-www.js) [ -f "$f" ] && mv "$f" scripts/ ;;
+              *) [ -f "$f" ] && mv "$f" web/js/ ;;
+            esac
+          done
+          for f in icon-only.png icon-foreground.png icon.png; do
+            [ -f "$f" ] && mv "$f" assets/
+          done
+          cp -r web/* www/
+          test -f www/build.json
+
+      - name: Add Android platform if missing
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+
+      - name: Sync Capacitor Android
+        run: npx cap sync android
+
+      - name: Patch AndroidManifest (Google sign-in redirect + permissions)
+        run: |
+          node scripts/android-intent.js
+          node scripts/android-permissions.js
+
+      - name: Generate Android icons
+        continue-on-error: true
+        run: |
+          if [ -f "assets/icon.png" ] || [ -f "assets/icon-only.png" ]; then
+            npx --yes @capacitor/assets generate --android --iconBackgroundColor '#070b18' --iconBackgroundColorDark '#070b18'
+          fi
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Prepare OTA update bundle
+        run: |
+          mkdir -p ota-dist
+          (cd www && zip -r ../ota-dist/update.zip .)
+          BUILD=$(node -p "require('./www/build.json').build")
+          cat <<EOF2 > ota-dist/version.json
+          {
+            "version": "${BUILD}",
+            "url": "https://waqt-elmozakra.pages.dev/update.zip"
+          }
+          EOF2
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: waqt-elmozakra-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload OTA update artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: waqt-update
+          path: ota-dist/
